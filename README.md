@@ -136,7 +136,7 @@ ORDER BY event_ts ASC;
 * **Report Generation & Sanitization:** In the documented run, the report was produced by the **Deterministic SOC Playbook Generator** in `triage_ai.py`. Before saving `output/triage_report.json` or calling any optional LLM API (`GEMINI_API_KEY`), `hunt.py` masks 12-digit AWS account IDs as `************` and replaces public IP addresses with a documentation placeholder (`203.0.113.42`).
 * **Human-in-the-Loop Verification:** Because automated and LLM-generated triage summaries can misinterpret benign administrative actions or misstate alert details, the generated report was manually reviewed against the underlying CloudTrail records before finalization.
 
-![SOC Incident Triage Report](screenshots/03-soc-triage-report.jpg)
+![SOC Incident Triage Report](screenshots/03-soc-triage-report.png)
 
 ---
 
