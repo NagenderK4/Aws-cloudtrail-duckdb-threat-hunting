@@ -26,7 +26,7 @@ An end-to-end cloud detection engineering and threat-hunting lab built on **AWS 
 ```
 
 ### Tech Stack
-* **Cloud Telemetry & Hardening:** AWS CloudTrail (Multi-Region Trail with Log File Validation), Amazon S3 (Block Public Access enabled + restrictive bucket policy), AWS IAM (Least-Privilege Guardrails)
+* **Cloud Telemetry & Hardening:** AWS CloudTrail (Multi-Region Trail with Log File Validation), Amazon S3 (Block Public Access enabled + restrictive bucket policy), AWS IAM (Least-Privilege Guardrails — implicit deny with no policy granting unauthorized IAM or CloudTrail actions)
 * **Detection & Analytics Engine:** Python 3.12, DuckDB (`read_json_auto` with SQL window functions over `.json.gz` archives), Pandas
 * **Triage & Reporting:** Automated MITRE ATT&CK enrichment and deterministic SOC playbook / Gemini API report generator (`triage_ai.py`)
 
@@ -44,7 +44,7 @@ aws-cloudtrail-duckdb-threat-hunting/
 ├── screenshots/
 │   ├── 01-attack-simulation.png
 │   ├── 02-duckdb-detections.png
-│   └── 03-soc-triage-report.png
+│   └── 03-soc-triage-report.jpg
 ├── .gitignore                  # Excludes venv/, .env, and raw logs/
 └── README.md
 ```
@@ -70,7 +70,7 @@ On **2026-12-14**, the simulated attacker principal (`arn:aws:iam::************:
 ### Phase 1: Cloud Audit Pipeline & Adversary Emulation
 1. Provisioned a private Amazon S3 audit bucket with Block Public Access enabled and an explicit CloudTrail service bucket policy.
 2. Configured a multi-region CloudTrail trail (`soc-lab-trail`) with SHA-256 log-file integrity validation enabled.
-3. Provisioned a temporary unprivileged IAM identity (`test-attacker-user`) to execute the three chained API calls, then immediately revoked its access key and deleted the user.
+3. Provisioned a temporary unprivileged IAM identity (`test-attacker-user`) with no attached permissions (relying on AWS IAM implicit deny) to execute the three chained API calls, then immediately revoked its access key and deleted the user.
 
 ![Adversary Emulation Output](screenshots/01-attack-simulation.png)
 
@@ -133,10 +133,10 @@ ORDER BY event_ts ASC;
 
 ### Phase 3: Automated SOC Incident Triage & Analyst Review (`triage_ai.py`)
 `triage_ai.py` consumes `output/triage_report.json` and generates a structured Markdown incident report (`output/soc_incident_report.md`):
-* **Report Generation & Sanitization:** In the documented run, the report was produced by the **Deterministic SOC Playbook Generator** in `triage_ai.py` (when `GEMINI_API_KEY` is configured, `triage_ai.py` sends only pre-sanitized alert summaries from `hunt.py` where 12-digit AWS account IDs are masked as `************` and public IP addresses are replaced with `203.0.113.42` before saving or calling external APIs).
+* **Report Generation & Sanitization:** In the documented run, the report was produced by the **Deterministic SOC Playbook Generator** in `triage_ai.py`. Before saving `output/triage_report.json` or calling any optional LLM API (`GEMINI_API_KEY`), `hunt.py` masks 12-digit AWS account IDs as `************` and replaces public IP addresses with a documentation placeholder (`203.0.113.42`).
 * **Human-in-the-Loop Verification:** Because automated and LLM-generated triage summaries can misinterpret benign administrative actions or misstate alert details, the generated report was manually reviewed against the underlying CloudTrail records before finalization.
 
-![SOC Incident Triage Report](screenshots/03-soc-triage-report.png)
+![SOC Incident Triage Report](screenshots/03-soc-triage-report.jpg)
 
 ---
 
@@ -164,7 +164,7 @@ python triage_ai.py
 The telemetry controls implemented in this lab directly support the **Audit and Accountability (AU)** control family in **NIST SP 800-53 Rev. 5**:
 * **AU-2 (Event Logging) & AU-3 (Content of Audit Records):** Multi-region CloudTrail captures timestamp, principal ARN, source IP, target resource, and `AccessDenied` error codes for all IAM and CloudTrail control-plane actions.
 * **AU-6 (Audit Record Review, Analysis, and Reporting):** DuckDB behavioral queries correlate suspicious API bursts and export structured triage reports for analyst review.
-* **AU-9 (Protection of Audit Information):** S3 Block Public Access, least-privilege IAM policies blocking `cloudtrail:StopLogging`, and CloudTrail log-file digest validation protect audit trails against unauthorized modification or deletion.
+* **AU-9 (Protection of Audit Information):** S3 Block Public Access, least-privilege IAM (no policy granting `cloudtrail:StopLogging`), and CloudTrail log-file digest validation protect audit trails against unauthorized modification or deletion.
 
 ---
 
