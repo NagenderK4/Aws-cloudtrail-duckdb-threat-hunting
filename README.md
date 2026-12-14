@@ -1,6 +1,6 @@
 # AWS CloudTrail Threat Hunting & Automated SOC Triage Lab
 
-An end-to-end cloud security detection engineering and threat-hunting lab built on **AWS CloudTrail**, **Amazon S3**, **DuckDB**, and **Python**. This project emulates realistic IAM adversary behaviors mapped to the **MITRE ATT&CK Cloud Matrix**, queries compressed `.json.gz` CloudTrail logs directly using in-memory SQL analytics, and generates structured Tier-3 SOC incident triage reports.
+An end-to-end cloud detection engineering and threat-hunting lab built on **AWS CloudTrail**, **Amazon S3**, **DuckDB**, and **Python**. This project emulates a multi-stage IAM intrusion mapped to the **MITRE ATT&CK Cloud Matrix**, runs time-windowed behavioral SQL queries directly over compressed `.json.gz` CloudTrail logs using DuckDB, and generates a structured SOC incident triage report.
 
 ---
 
@@ -16,19 +16,19 @@ An end-to-end cloud security detection engineering and threat-hunting lab built 
                                    [Local Telemetry Store]
                                            │
                                            ▼  (hunt.py)
-                                   [DuckDB In-Memory SQL Engine]
+                                   [DuckDB Behavioral SQL Engine]
                                            │
                                            ▼  (output/triage_report.json)
-                                   [SOC Triage Engine (triage_ai.py)]
+                                   [SOC Triage Generator (triage_ai.py)]
                                            │
                                            ▼
-                                   [Markdown Incident Report]
+                                   [Markdown Incident Report (Human-Verified)]
 ```
 
 ### Tech Stack
-* **Cloud Telemetry & Storage:** AWS CloudTrail (Multi-Region Trail with Log File Validation), Amazon S3 (Block Public Access enabled + restrictive bucket policy), AWS IAM (Least-Privilege Guardrails)
-* **Detection & Analytics Engine:** Python 3.12, DuckDB (`read_json_auto` over compressed `.json.gz` logs), Pandas
-* **Triage & Reporting:** Automated MITRE ATT&CK enrichment & LLM/playbook incident report generation (`google-genai` with deterministic SOC runbook fallback)
+* **Cloud Telemetry & Hardening:** AWS CloudTrail (Multi-Region Trail with Log File Validation), Amazon S3 (Block Public Access enabled + restrictive bucket policy), AWS IAM (Least-Privilege Guardrails)
+* **Detection & Analytics Engine:** Python 3.12, DuckDB (`read_json_auto` with SQL window functions over `.json.gz` archives), Pandas
+* **Triage & Reporting:** Automated MITRE ATT&CK enrichment and deterministic SOC playbook / Gemini API report generator (`triage_ai.py`)
 
 ---
 
@@ -36,11 +36,11 @@ An end-to-end cloud security detection engineering and threat-hunting lab built 
 
 ```text
 aws-cloudtrail-duckdb-threat-hunting/
-├── hunt.py                     # DuckDB SQL threat-hunting & MITRE ATT&CK mapping script
-├── triage_ai.py                # Automated Tier-3 SOC incident report generator
+├── hunt.py                     # DuckDB behavioral SQL threat-hunting & MITRE mapping script
+├── triage_ai.py                # Automated SOC incident triage report generator
 ├── output/
-│   ├── triage_report.json      # Structured JSON alerts exported from DuckDB
-│   └── soc_incident_report.md  # Generated Markdown SOC incident triage brief
+│   ├── triage_report.json      # Sanitized JSON detections exported from DuckDB
+│   └── soc_incident_report.md  # Generated Markdown SOC incident triage report
 ├── screenshots/
 │   ├── 01-attack-simulation.png
 │   ├── 02-duckdb-detections.png
@@ -51,63 +51,110 @@ aws-cloudtrail-duckdb-threat-hunting/
 
 ---
 
-## Lab Execution Walkthrough
+## Findings Summary (Simulated Intrusion Chain)
 
-### Phase 1: Cloud Audit Pipeline & Adversary Emulation (MITRE ATT&CK Cloud)
-1. Provisioned a private Amazon S3 audit bucket with public access blocked and configured a multi-region CloudTrail trail (`soc-lab-trail`) with log-file integrity validation enabled.
-2. Created a temporary low-privilege IAM user (`test-attacker-user`) to execute three chained cloud adversary actions without risking production resources:
+On **2026-12-14**, the simulated attacker principal (`arn:aws:iam::************:user/test-attacker-user`) executed a three-step reconnaissance, privilege escalation, and defense evasion sequence over **2 seconds** (`22:00:38Z` to `22:00:40Z` UTC):
 
-| Step | AWS API Call | MITRE ATT&CK Technique | Tactic | Outcome |
+| Event Time (UTC) | Actor ARN | AWS API Call | Error Code | MITRE ATT&CK Technique |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | `iam:ListUsers` | **T1087.004** — Cloud Account Discovery | Discovery | `AccessDenied` |
-| 2 | `iam:AttachUserPolicy` (`AdministratorAccess`) | **T1098** — Account Manipulation | Privilege Escalation | `AccessDenied` |
-| 3 | `cloudtrail:StopLogging` | **T1562.008** — Impair Defenses: Disable Cloud Logs | Defense Evasion | `AccessDeniedException` |
-
-![Adversary Emulation Output](screenshots/01-attack-simulation.png)
-
-*(All temporary attacker access keys and the `test-attacker-user` IAM identity were immediately revoked and deleted upon completion of the simulation.)*
+| `2026-12-14 22:00:38Z` | `arn:aws:iam::************:user/test-attacker-user` | `iam:ListUsers` | `AccessDenied` | **T1087.004** — Cloud Account Discovery |
+| `2026-12-14 22:00:39Z` | `arn:aws:iam::************:user/test-attacker-user` | `iam:AttachUserPolicy` | `AccessDenied` | **T1098.003** — Additional Cloud Roles |
+| `2026-12-14 22:00:40Z` | `arn:aws:iam::************:user/test-attacker-user` | `cloudtrail:StopLogging` | `AccessDeniedException` | **T1562.008** — Disable or Modify Cloud Logs |
 
 ---
 
-### Phase 2: Threat Hunting with DuckDB (`hunt.py`)
-Rather than deploying persistent SIEM infrastructure for offline log investigations, `hunt.py` uses **DuckDB** to unnest CloudTrail's nested `Records` array directly from compressed `.json.gz` archives in memory and hunt for unauthorized operations and high-risk control-plane API calls:
+## Lab Execution Walkthrough
+
+### Phase 1: Cloud Audit Pipeline & Adversary Emulation
+1. Provisioned a private Amazon S3 audit bucket with Block Public Access enabled and an explicit CloudTrail service bucket policy.
+2. Configured a multi-region CloudTrail trail (`soc-lab-trail`) with SHA-256 log-file integrity validation enabled.
+3. Provisioned a temporary unprivileged IAM identity (`test-attacker-user`) to execute the three chained API calls, then immediately revoked its access key and deleted the user.
+
+![Adversary Emulation Output](screenshots/01-attack-simulation.png)
+
+---
+
+### Phase 2: Behavioral Threat Hunting with DuckDB (`hunt.py`)
+Rather than hardcoding a single username (which misses AWS root activity and assumed IAM roles), `hunt.py` aggregates activity by **`userIdentity.arn`** and uses a 5-minute rolling SQL window to detect bursts of `AccessDenied` events followed by control-plane log tampering attempts:
 
 ```sql
 WITH raw AS (
     SELECT unnest(Records) AS r
     FROM read_json_auto('logs/**/*.json.gz', union_by_name=true)
+),
+parsed AS (
+    SELECT
+        TRY_CAST(r.eventTime AS TIMESTAMP) AS event_ts,
+        r.eventTime AS event_time,
+        r.awsRegion AS region,
+        r.eventSource AS service,
+        r.eventName AS api_action,
+        COALESCE(r.userIdentity.arn, r.userIdentity.principalId, 'Unknown') AS actor_arn,
+        r.errorCode AS error_code
+    FROM raw
+),
+windowed AS (
+    SELECT
+        *,
+        COUNT(CASE WHEN error_code IN ('AccessDenied', 'AccessDeniedException', 'Client.UnauthorizedOperation') THEN 1 END)
+            OVER (
+                PARTITION BY actor_arn
+                ORDER BY event_ts
+                RANGE BETWEEN INTERVAL 5 MINUTES PRECEDING AND CURRENT ROW
+            ) AS denied_count_5m
+    FROM parsed
 )
-SELECT
-    r.eventTime AS event_time,
-    r.awsRegion AS region,
-    r.eventSource AS service,
-    r.eventName AS api_action,
-    r.userIdentity.userName AS actor,
-    r.sourceIPAddress AS source_ip,
-    r.errorCode AS error_code
-FROM raw
-WHERE r.userIdentity.userName = 'test-attacker-user'
-   OR r.errorCode IN ('AccessDenied', 'AccessDeniedException', 'Client.UnauthorizedOperation')
-   OR r.eventName IN ('StopLogging', 'DeleteTrail', 'AttachUserPolicy', 'PutUserPolicy', 'CreateAccessKey')
-ORDER BY r.eventTime ASC;
+SELECT event_time, region, service, api_action, actor_arn, error_code, denied_count_5m
+FROM windowed
+WHERE (denied_count_5m >= 2 AND error_code IN ('AccessDenied', 'AccessDeniedException', 'Client.UnauthorizedOperation'))
+   OR api_action IN ('StopLogging', 'DeleteTrail')
+ORDER BY event_ts ASC;
 ```
 
 ![DuckDB Threat Hunting Detections](screenshots/02-duckdb-detections.png)
 
 ---
 
-### Phase 3: Automated SOC Incident Triage (`triage_ai.py`)
-`triage_ai.py` ingests `output/triage_report.json` and generates a structured Tier-3 SOC Incident Report (`output/soc_incident_report.md`) covering:
-* **Executive Summary & Severity Assessment**
-* **Correlated Event Timeline & MITRE ATT&CK Mapping**
-* **Blast Radius & Credential Exposure Analysis**
-* **Containment & Remediation Runbook**
+### Phase 3: Automated SOC Incident Triage & Analyst Review (`triage_ai.py`)
+`triage_ai.py` consumes `output/triage_report.json` and generates a structured Markdown incident report (`output/soc_incident_report.md`):
+* **Report Generation & Privacy Controls:** In the documented run, the report was generated by the deterministic SOC playbook engine in `triage_ai.py`. When the optional Gemini API integration is enabled, `hunt.py` pre-sanitizes all findings so only summarized event metadata (with AWS account IDs and source IPs masked) is transmitted—never raw logs or AWS credentials.
+* **Human-in-the-Loop Verification:** Because automated and LLM-generated triage summaries can misinterpret benign administrative errors, the generated report was manually verified against the underlying CloudTrail JSON records before finalization.
 
 ![SOC Incident Triage Report](screenshots/03-soc-triage-report.png)
 
 ---
 
-## Key Security Takeaways
-* **Defense-in-Depth Validation:** Least-privilege IAM boundaries blocked every reconnaissance, privilege escalation, and log-tampering attempt (`AccessDenied`), while CloudTrail still recorded complete audit telemetry for detection.
-* **Lightweight Serverless Analytics:** DuckDB executes SQL threat-hunting queries directly over compressed CloudTrail `.json.gz` files without requiring dedicated database clusters.
-* **Cost-Conscious Lab Hygiene:** Built using single-trail management event logging, AWS Budgets alerting, temporary credential revocation, and post-lab trail pausing (`aws cloudtrail stop-logging`) to prevent idle cloud spend.
+## How to Run Locally
+
+```bash
+# 1. Create and activate a virtual environment
+python -m venv venv
+source venv/bin/activate  # Windows PowerShell: .\venv\Scripts\Activate.ps1
+
+# 2. Install dependencies
+pip install duckdb pandas boto3 python-dotenv google-genai
+
+# 3. Sync CloudTrail .json.gz logs into ./logs and run behavioral detection
+aws s3 sync s3://<YOUR-AUDIT-BUCKET>/AWSLogs/<ACCOUNT-ID>/CloudTrail/ ./logs
+python hunt.py
+
+# 4. Generate the sanitized Markdown SOC incident triage report
+python triage_ai.py
+```
+
+---
+
+## GRC & Compliance Mapping (NIST SP 800-53 Rev. 5)
+The telemetry controls implemented in this lab directly support the **Audit and Accountability (AU)** control family in **NIST SP 800-53 Rev. 5**:
+* **AU-2 (Event Logging) & AU-3 (Content of Audit Records):** Multi-region CloudTrail captures timestamp, principal ARN, source IP, target resource, and `AccessDenied` error codes for all IAM and CloudTrail control-plane actions.
+* **AU-6 (Audit Record Review, Analysis, and Reporting):** DuckDB behavioral queries correlate suspicious API bursts and export structured triage reports for analyst review.
+* **AU-9 (Protection of Audit Information):** S3 Block Public Access, least-privilege IAM policies blocking `cloudtrail:StopLogging`, and CloudTrail log-file digest validation protect audit trails against unauthorized modification or deletion.
+
+---
+
+## Current Limitations & Production Roadmap
+* **Current Scope:** Monitors CloudTrail management events within a single AWS account using manual S3 log synchronization and batch DuckDB hunting rather than continuous streaming.
+* **How to Productionize:**
+  1. **Real-Time Alerting:** Create an **Amazon EventBridge** rule matching `StopLogging`, `DeleteTrail`, and `UpdateTrail` API calls to trigger immediate **Amazon SNS** alerts or **AWS Lambda** auto-remediation.
+  2. **Managed Cloud Threat Detection:** Enable **Amazon GuardDuty** to continuously baseline IAM credential usage and detect anomalous API calls without maintaining custom regex/SQL rules.
+  3. **Centralized Multi-Account Logging:** Aggregate CloudTrail organization trails across all member accounts into a dedicated, immutable Security Log Archive account with S3 Object Lock enabled.
